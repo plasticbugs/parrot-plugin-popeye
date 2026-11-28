@@ -17,8 +17,22 @@ set(BUILD_EPOCH 1795824000)
 set(CMAKE_C_COMPILER_LAUNCHER ${CMAKE_COMMAND} -E env SOURCE_DATE_EPOCH=${BUILD_EPOCH})
 set(CMAKE_CXX_COMPILER_LAUNCHER ${CMAKE_COMMAND} -E env SOURCE_DATE_EPOCH=${BUILD_EPOCH})
 
-add_executable(popeye src/main.c)
-parrotcart_frames(popeye)           # a whole picture every TV frame: the frame kernel
+add_executable(popeye src/main.c src/pp.c src/pproms.c src/ppvid.c src/ppcv.c src/ppsnd.c)
+target_sources(popeye PRIVATE
+    ${PARROTCART_DIR}/lib/arcade/arclist.c ${PARROTCART_DIR}/lib/arcade/arcdac.c
+    ${PARROTCART_DIR}/lib/arcade/arcscreen.c ${PARROTCART_DIR}/lib/arcade/arcroms.c
+    ${PARROTCART_DIR}/lib/ay8910/ay8910.c ${PARROTCART_DIR}/lib/scalen/scalen.c
+    ${PARROTCART_SDK}/sdk/swzip.c)
+parrotcart_frames(popeye BACK_TO_BACK)  # lists with samples, back to back (lib/arcade)
+
+# The board (pp.c includes lib/z80's core and lib/sched) and the picture's
+# and sound's hot loops: -O3, and without -fdata-sections, so each file's
+# variables are reached from one base address. The core's trace is the
+# Mac's only. Z80_COMPACT=1 calls the core's ALU helpers instead of
+# inlining them: 15 KB less RAM for 2% of its speed (lib/z80/README.md).
+set_source_files_properties(src/pp.c PROPERTIES COMPILE_OPTIONS "-O3;-fno-data-sections" COMPILE_DEFINITIONS "Z80_NO_TRACE;Z80_COMPACT=1")
+set_source_files_properties(src/ppcv.c src/ppsnd.c ${PARROTCART_DIR}/lib/ay8910/ay8910.c ${PARROTCART_DIR}/lib/scalen/scalen.c
+    PROPERTIES COMPILE_OPTIONS "-O3;-fno-data-sections")
 
 # The features (docs/features.md). Each one links its code, sets up the
 # USB port with only what it needs, and puts its flag in the .CVP's USES:
@@ -28,7 +42,7 @@ parrotcart_frames(popeye)           # a whole picture every TV frame: the frame 
 #   CARD                          the card: files and saves (a plugin with
 #                                 OPENS needs it to read its file)
 # To add one later, add its word here and its code to src/main.c.
-cvcart_features(popeye PADS)
+cvcart_features(popeye PADS CARD)
 
 # The plugin (docs/plugin-rules.md): the ID is yours for good; the version
 # is the release's tag without its v.

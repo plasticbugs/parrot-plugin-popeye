@@ -1,0 +1,18 @@
+2000:snap=boot
+4000:key=* 4300:key=
+6000:snap=coin
+7000:key=1 7300:key=
+9000:joy=left
+12000:joy=left+fire 12300:joy=left
+14000:joy=right
+16000:snap=play1
+17000:joy=up 18500:joy=down 20000:joy=right+fire 20300:joy=right
+24000:joy=left
+26000:snap=play2
+28000:joy=fire 28300:joy=
+30000:joy=right 34000:joy=left 38000:joy=up 39000:joy=
+40000:snap=play3
+45000:joy=left+fire 45300:joy=left 50000:joy=right
+55000:snap=play4
+60000:joy=
+69000:snap=end

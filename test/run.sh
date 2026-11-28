@@ -196,13 +196,40 @@ b2b_fails() {
 # Each run fails on any rule the models see (test/host/host.c). After a
 # run's folder, add what your plugin's log must show, as grep -E patterns:
 # its note ('note "Saved"'), PSG bytes ('psg 9F'), MIDI ('midi 90 3C').
+# Popeye's own sources: the board's files in src/ and the kit's lib/ they use
+pp_src="--src ../lib/arcade/arc*.c --src ../lib/ay8910/ay8910.c --src ../lib/scalen/scalen.c"
 if wanted popeye; then
-    PC_END=3000 PC_SCRIPT="500:joy=up+fire 900:joy= 1200:key=5 1500:key= 2000:joy=fire2 2300:joy=" \
-        run popeye "$kit/src" 'back to the menu'
+    # no ROMs on the card: the screen that says which are missing, and the note
+    tree=$out/popeye-empty-tree
+    rm -rf "$tree"; mkdir -p "$tree/POPEYE"
+    "$kit/tools/mkcard.sh" "$tree" "$out/popeye-empty.cdr" fat32 >/dev/null
+    # shellcheck disable=SC2086
+    PC_END=1500 PC_CARD=$out/popeye-empty.cdr run popeye-noroms "$kit/src" $pp_src \
+        'note "POPEYE: 13 missing: tpp2-c.7a"'
 fi
-if wanted popeye-usb; then
-    PC_END=4000 PC_SCRIPT="2000:pad=south+l 2100:lstick=1500,-900 2200:rstick=-2048,2047 2400:pad=east+up 3800:snap=usb" \
-        run popeye-usb "$kit/src" 'usb: the port is a host' 'back to the menu'
+if wanted popeye && [ -n "$POPEYE_ROMS" ]; then
+    # the user's own set (POPEYE_ROMS=.../popeye.zip, never in the repo):
+    # a card with it in /POPEYE, then a coin, a start and a minute of play
+    # with the stick and the punch; the pictures as the console has them
+    tree=$out/popeye-tree
+    rm -rf "$tree"; mkdir -p "$tree/POPEYE"
+    cp "$POPEYE_ROMS" "$tree/POPEYE/popeye.zip"
+    "$kit/tools/mkcard.sh" "$tree" "$out/popeye.cdr" fat32 >/dev/null
+    # shellcheck disable=SC2086
+    PC_BACK_TO_BACK=1 PC_END=70000 PC_CARD=$out/popeye.cdr \
+        PC_SCRIPT="$(tr '\n' ' ' < "$kit/test/popeye.script")" run popeye "$kit/src" $pp_src \
+        'note "POPEYE [0-9]+/s 0 late' 'lists back to back, .* 0 run again'
+fi
+if wanted popeye-usb && [ -n "$POPEYE_ROMS" ]; then
+    # a USB pad: minus for the coin, plus to start, the d-pad and a face button
+    tree=$out/popeye-tree
+    rm -rf "$tree"; mkdir -p "$tree/POPEYE"
+    cp "$POPEYE_ROMS" "$tree/POPEYE/popeye.zip"
+    "$kit/tools/mkcard.sh" "$tree" "$out/popeye-usb.cdr" fat32 >/dev/null
+    # shellcheck disable=SC2086
+    PC_BACK_TO_BACK=1 PC_END=12000 PC_CARD=$out/popeye-usb.cdr \
+        PC_SCRIPT="1500:pad=minus 1700:pad= 3000:pad=plus 3200:pad= 6000:pad=left 7000:pad=left+south 7200:pad=right 9000:pad= 11900:snap=usb" \
+        run popeye-usb "$kit/src" $pp_src 'usb: the port is a host' 'note "POPEYE [0-9]+/s 0 late'
 fi
 # ---- the examples ----
 # (left out with examples/: tools/new-plugin.py --examples keeps them)

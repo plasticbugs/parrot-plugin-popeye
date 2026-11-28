@@ -1,285 +1,205 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026 Parrot Cart
 //
-// Popeye: Nintendo's 1982 arcade game Popeye, played from your own MAME set.
+// Popeye: Nintendo's 1982 arcade game, played from the user's own MAME set
+// ("popeye") on the card. The board (pp.c) is MAME 0.288's driver, its Z80,
+// scheduler and AY the kit's lib/; its picture goes to the console 8 pixels
+// at a time (ppcv.c) and its sound as samples through the console's DAC
+// (ppsnd.c), in lists that run back to back (lib/arcade).
 //
-// Made by tools/new-plugin.py, with USB game pads. It builds and runs as it
-// is, with each feature on the TV, working. YOUR CODE marks where yours goes;
-// take out what you don't want to show. docs/features.md has the features,
-// sdk/firmware/revc/sdk/README.md the SDK.
+// The controls are every arcade plugin's (README.md):
+//   stick, or a pad's d-pad or left stick      move (4 ways: the last pressed wins)
+//   either fire button, or a pad's face buttons punch
+//   keypad * or #, or a pad's minus            coin
+//   keypad 1, or a pad's plus                  one-player start
+//   keypad 2                                   two-player start
 //
-// How a plugin runs. The cart has two cores:
-//
-//   core 1  is the cartridge: it answers every read the console makes,
-//           from a small Z80 program (the SDK's frame kernel) that runs one
-//           list of video and sound writes every TV frame and reports the
-//           controller. cvf_start() starts it; you never touch it again.
-//   core 0  is this file: one loop that never waits for long.
-#include <stdarg.h>
+// The note on the menu after RESET: "POPEYE 60/s 0 late 9.1ms": pictures
+// a second over the last second, lists the console ran again because the
+// next wasn't ready (since the start), and the cart's average time to make
+// a list over the last second (16.86 ms is all there is).
 #include <stdio.h>
 #include <string.h>
 
 #include "pico/stdlib.h"
 
-#include "cvdiag.h"             // a crash becomes a note on the menu's bottom line
-#include "cvframes.h"           // the console: cvf_*
-#include "font8.h"              // the menu's 8x8 font, ASCII 32-95
-#include "gbkernel.h"           // made by the build: the frame kernel
-#include "handoff.h"            // made by the build: the ROM that parks the console between firmwares
-#include "cvinput.h"            // player 1: the console's controller and USB pad 1
-#include "cvusb.h"              // the USB port: pads
+#include "arcade/arcdac.h"
+#include "arcade/arclist.h"
+#include "arcade/arcroms.h"
+#include "arcade/arcrun.h"
+#include "arcade/arcscreen.h"
+#include "cvdiag.h"
+#include "cvframes.h"
+#include "cvinput.h"
+#include "cvsd.h"
+#include "cvusb.h"
+#include "font8.h"
+#include "gbkernel.h"
+#include "handoff.h"
+#include "pp.h"
+#include "ppcv.h"
+#include "pproms.h"
+#include "ppsnd.h"
 
-#define NAME "Popeye"
-#define BY   "Parrot Cart"
-
-// ---- the screen: 24 rows of 28 characters -------------------------------------------------
-// Each thing shown has its row. say() fills a row; picture() shows the rows.
-// The font has capitals, digits and ! # & ' ( ) * + , - . / : ? _ (the rest
-// show as ?).
-enum {
-    ROW_TITLE = 1, ROW_BY = 2, ROW_STICK = 4, ROW_KEYPAD = 5, ROW_USB = 7, ROW_PAD = 9,
-    ROW_RESET = 22,
-};
-#define ROWS 24
-#define COLS 28                 // (the TV cuts the edges: 2 characters each side are left off)
-static char text[ROWS][COLS + 1];
-// (this picture is in one color; these are the console's numbers for them)
-enum { C_BLACK = 1, C_LGREEN = 3, C_LRED = 9, C_LYELLOW = 11, C_GRAY = 14, C_WHITE = 15 };
-
-static void __attribute__((format(printf, 3, 4))) say(int row, uint8_t color, const char *fmt, ...) {
-    char s[64];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(s, sizeof s, fmt, ap);
-    va_end(ap);
-    int i = 0;
-    for (; i < COLS && s[i]; i++) text[row][i] = s[i] >= 'a' && s[i] <= 'z' ? (char)(s[i] - 32) : s[i];   // the font is upper case
-    text[row][i] = 0;
-    (void)color;
-}
-
-static void leave_note(const char *s) {
-    cvf_note(s);                // the menu's bottom line when RESET takes the console back (32 characters at most)
-}
-
-// ---- player 1 ---------------------------------------------------------------------------
-static cvin_t in;
-static unsigned presses;
-
-static void player_step(void) {
-    cvin_update(&in);
-    const uint8_t pressed = cvin_pressed(&in);
-    const int key = cvin_key(&in);
-    // YOUR CODE: player 1. in.held (CVIN_UP, CVIN_FIRE_L ...) and in.key
-    // (0-9, CVIN_STAR, CVIN_HASH, -1) are what is down now; pressed and key
-    // what went down since the last step.
-    if (pressed || key >= 0) {
-        presses++;
-        static char note[33];
-        snprintf(note, sizeof note, "Popeye: %u presses", presses);
-        leave_note(note);
-    }
-    const uint8_t h = in.held;
-    say(ROW_STICK, C_WHITE, "STICK %s%s%s%s FIRE %s%s", h & CVIN_UP ? "UP " : "", h & CVIN_DOWN ? "DOWN " : "",
-        h & CVIN_LEFT ? "LEFT " : "", h & CVIN_RIGHT ? "RIGHT " : "", h & CVIN_FIRE_L ? "L " : "", h & CVIN_FIRE_R ? "R" : "");
-    const char k = in.key < 0 ? '-' : in.key == CVIN_STAR ? '*' : in.key == CVIN_HASH ? '#' : (char)('0' + in.key);
-    say(ROW_KEYPAD, C_WHITE, "KEYPAD %c  PRESSES %u", k, presses);
-}
-
-// ---- the USB port -----------------------------------------------------------------------
-static void usb_step(void) {
-    const cvusb_mode_t mode = cvusb_mode();
-    say(ROW_USB, mode == CVUSB_HOST || mode == CVUSB_DEVICE ? C_WHITE : C_LYELLOW, "USB %s", cvusb_mode_name(mode));
-}
-
-// ---- USB game pads ----------------------------------------------------------------------
-// Buttons by where they are: S the bottom face button (B on a Nintendo pad),
-// E the right one, W the left, N the top.
-static const char *const BUTTON[GP_BUTTONS] = {"UP", "DN", "LT", "RT", "S", "E", "W", "N", "L", "R",
-                                               "ZL", "ZR", "-", "+", "HOME", "CAP", "L3", "R3"};
-
-static void pads_step(void) {
-    for (int n = 0; n < CVUSB_PAD_MAX; n++) {
-        const int row = ROW_PAD + 3 * n;
-        const char *kind = cvusb_pad_kind(n);
-        gamepad_t p;
-        if (!cvusb_pad(n, &p)) {
-            say(row, C_GRAY, "PAD %d %s", n + 1, kind ? "STARTING" : "-");
-            say(row + 1, C_GRAY, "%s", "");
-            say(row + 2, C_GRAY, "%s", "");
-            continue;
-        }
-        // YOUR CODE: pad n. p.buttons: the GP_* held (gamepad.h); p.lx, p.ly,
-        // p.rx, p.ry: the sticks, -2048..2047, y up. Pad 1 is player 1 too.
-        char b[64] = "";
-        size_t at = 0;
-        for (int i = 0; i < GP_BUTTONS; i++)
-            if (p.buttons & 1u << i) at += (size_t)snprintf(b + at, sizeof b - at, "%s ", BUTTON[i]);
-        say(row, C_WHITE, "PAD %d %s", n + 1, kind ? kind : "");
-        say(row + 1, C_WHITE, "  %s", at ? b : "-");
-        say(row + 2, C_WHITE, "  L%+5d%+5d R%+5d%+5d", p.lx, p.ly, p.rx, p.ry);
-    }
-}
-
-// ---- the step: every TV frame -----------------------------------------------------------
-static void step(void) {
-    player_step();
-    usb_step();
-    pads_step();
-    // YOUR CODE: your plugin's step
-}
-
-// ---- the picture ------------------------------------------------------------------------
-// The frame kernel sets up Graphics II: 768 names at $1800 say which tile
-// is at each 8x8 place, and each third of the screen has its own 256 tiles:
-// patterns at $0000, colors at $2000, 8 bytes a tile. Here tiles 32-95 are
-// the font, in each third, and a place's name is its character.
-//
-// want[] is the video memory the plugin wants and shown[] what the console
-// will hold once the lists sent so far have run. Each frame's list carries
-// as many of the bytes that differ as fit in its time (the kit's examples/frames).
-#define NAMES    0x1800
-#define SPRITES  0x1B00         // (the sprites' tables, to $1FFF: not written)
-#define COLORS   0x2000
-#define VRAM_END 0x3800
-static uint8_t want[VRAM_END], shown[VRAM_END];
-
-static void picture_start(void) {
-    for (int third = 0; third < 3; third++)
-        for (int ch = 32; ch < 96; ch++)
-            for (int r = 0; r < 8; r++) {
-                const int i = third * 0x800 + ch * 8 + r;
-                want[i] = font8[ch - 32][r];
-                want[COLORS + i] = 0xF0 | C_BLACK;      // white on black
-                shown[i] = (uint8_t)~want[i];           // what the console has there isn't known: send it
-                shown[COLORS + i] = (uint8_t)~want[COLORS + i];
-            }
-    memset(shown + NAMES, 0xFF, 768);
-}
-
-// The whole picture, every frame
-static void picture(void) {
-    // YOUR CODE: your picture. This one is the rows of text.
-    for (int r = 0; r < ROWS; r++) {
-        const int n = (int)strlen(text[r]);
-        for (int col = 0; col < 32; col++) {
-            const int i = col - 2;                      // two places each side: the TV cuts the edges
-            const char ch = i >= 0 && i < n ? text[r][i] : ' ';
-            want[NAMES + 32 * r + col] = (uint8_t)(ch >= 32 && ch < 96 ? ch : '?');
-        }
-    }
-}
-
-// What each command costs in Z80 cycles (gbkernel.asm's header)
-#define FRAME_T     (262 * 228)
-#define BLANK_T     (70 * 228)
-#define BLANK_LIMIT (BLANK_T - 2000)    // the first part must end inside the blank...
-#define LIST_LIMIT  (FRAME_T - 4000)    // ...and the list well inside the frame
-#define RUN_T       106
-#define PSG_T(n)    (75 + 52 * (n))     // with the ~29 T the sound chip holds the Z80 for at each byte
-#define END_T       54
+static arc_screen_t screen;
+static arc_dac_t dac;
+static arc_run_t run;
+static arc_coin_t coin;
 static uint8_t list[CVF_LIST_MAX];
-static size_t len;
-static uint32_t cost, cursor;
+static fs_t fs;
+static pp_video_t keep[2];              // the picture's state at the VBLANK for each slot (arcrun.h)
 
-// The bytes of want[] that differ from shown[], as runs, until `limit`
-// cycles are used up at per_byte cycles a byte. Everything in a list must
-// be safe to run twice: with nothing new, the console runs the last again.
-static void diff(uint32_t limit, uint32_t per_byte) {
-    for (uint32_t scanned = 0; scanned < VRAM_END;) {
-        if (cursor == SPRITES) cursor = COLORS;
-        const uint32_t i = cursor, end = i < NAMES ? NAMES : i < SPRITES ? SPRITES : VRAM_END;
-        if (want[i] == shown[i]) {
-            cursor = (cursor + 1) % VRAM_END;
-            scanned++;
-            continue;
+// ---- the console ---------------------------------------------------------------------------
+static void tick(void) {
+    cvf_task(time_us_32());
+    cvusb_task();
+}
+
+static uint32_t published;
+
+static void send(size_t n) {
+    while (!cvf_publish(list, n)) tick();
+    published++;
+    tick();
+}
+
+// ---- the screen with no game: what's missing -----------------------------------------------
+static uint8_t *px;                     // the picture's buffer, free until the game starts
+
+static void text(int col, int row, const char *s, uint8_t colour) {
+    for (; *s; s++, col++)
+        for (int r = 0; r < 8; r++) {
+            const int c = *s >= 32 && *s < 96 ? *s : '?';
+            for (int i = 0; i < 8; i++)
+                px[(row * 8 + r) * ARC_W + col * 8 + i] = (font8[c - 32][r] >> (7 - i) & 1) ? colour : ARC_BLACK;
         }
-        if (cost + RUN_T + per_byte > limit) return;
-        // a run from here: up to 255 bytes, to the table's end, while the
-        // time lasts, stopping at 4 bytes in a row that are right already
-        uint32_t n = 0, same = 0;
-        while (n < 255 && i + n < end && cost + RUN_T + per_byte * (n + 1) <= limit) {
-            same = want[i + n] == shown[i + n] ? same + 1 : 0;
-            if (same == 4) break;
-            n++;
-        }
-        n -= same == 4 ? 3 : same;                      // not the right ones at its end
-        list[len++] = 1;
-        list[len++] = (uint8_t)i;
-        list[len++] = (uint8_t)(i >> 8 | 0x40);
-        list[len++] = (uint8_t)n;
-        memcpy(list + len, want + i, n);
-        memcpy(shown + i, want + i, n);                 // it will be so, once this list has run
-        len += n;
-        cost += RUN_T + per_byte * n;
-        cursor = (i + n) % VRAM_END;
-        scanned += n;
+}
+
+static void __attribute__((noreturn)) stop(const char *l1, const char *l2, const char *note) {
+    size_t room;
+    px = ppcv_scratch(&room);
+    memset(px, ARC_BLACK, ARC_W * ARC_H);
+    text(3, 3, "POPEYE", 11);
+    text(3, 6, l1, 15);
+    text(3, 7, l2, 15);
+    text(3, 10, "PUT MAME'S POPEYE.ZIP", 14);
+    text(3, 11, "(THE 'POPEYE' SET) IN", 14);
+    text(3, 12, "/POPEYE ON THE CARD.", 14);
+    text(3, 20, "RESET: BACK TO THE MENU", 14);
+    arc_screen_canvas(&screen, px);
+    cvf_note(note);
+    uint8_t psg[10];
+    const int np = arc_dac_silence(&dac, psg);
+    for (;;) send(arc_screen_plain_list(&screen, list, psg, np));
+}
+
+static void load_roms(void) {
+    if (!cvsd_card_in() || !(cvsd_resume() || cvsd_init()) || fs_mount(&fs, cvsd_read) != FS_OK)
+        stop("NO CARD.", "", "POPEYE: no card");
+    // into the picture's buffer, in two groups (pproms.h), the zip's pieces after them
+    size_t room;
+    uint8_t *scratch = ppcv_scratch(&room);
+    size_t used = pp_roms_place(scratch, 0);
+    uint32_t found = arc_roms_load(&fs, "/POPEYE", "/POPEYE.ZIP", pp_rom_list, PP_GROUP0_N, scratch + used,
+                                   (uint32_t)(room - used), tick);
+    if (found == ARC_ROMS_ALL(PP_GROUP0_N)) pp_roms_finish(0);
+    used = pp_roms_place(scratch, 1);
+    found |= arc_roms_load(&fs, "/POPEYE", "/POPEYE.ZIP", pp_rom_list + PP_GROUP0_N, PP_ROMS_N - PP_GROUP0_N,
+                           scratch + used, (uint32_t)(room - used), tick)
+             << PP_GROUP0_N;
+    if (found != ARC_ROMS_ALL(PP_ROMS_N)) {
+        const char *first;
+        const int missing = arc_roms_missing(pp_rom_list, PP_ROMS_N, found, &first);
+        static char l1[40], l2[40], note[48];
+        snprintf(l1, sizeof l1, "%d OF %d ROMS MISSING,", missing, PP_ROMS_N);
+        snprintf(l2, sizeof l2, "THE FIRST %s", first);
+        for (char *c = l2; *c; c++)
+            if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 32);
+        snprintf(note, sizeof note, "POPEYE: %d missing: %s", missing, first);   // (32 characters at most)
+        stop(l1, l2, note);
     }
+    pp_roms_finish(1);
+    ppcv_init();                        // the sprites at half size, from the scratch
 }
 
-// ---- the sound ----------------------------------------------------------------------------
-// The sound chip's ten bytes: tone low, tone high and volume for voices 0
-// to 2, then the noise's volume (a volume's low 4 bits: 0 loudest, 15 off).
-// Every list carries all of them, changed or not. Now and then the console
-// reads a byte from the cart wrong, and a register written only once would
-// keep the wrong value, a drone, until RESET.
-static uint8_t psg[10] = {0x80, 0x00, 0x9F, 0xA0, 0x00, 0xBF, 0xC0, 0x00, 0xDF, 0xFF};   // all off
+// ---- the controls --------------------------------------------------------------------------
+// The arcade's stick has 4 ways: of the ways held, the one pressed last.
+static uint8_t way_held, way;
 
-static void sound(void) {
-    // YOUR CODE: your sound, into psg[]. Make it about as loud as an
-    // ordinary ColecoVision cartridge (docs/testing.md, "How loud").
-    list[len++] = 2;
-    list[len++] = sizeof psg;
-    memcpy(list + len, psg, sizeof psg);
-    len += sizeof psg;
-    cost += PSG_T(sizeof psg);
+static uint8_t four_way(uint8_t held) {
+    const uint8_t pressed = held & (uint8_t)~way_held;
+    way_held = held;
+    if (pressed) way = pressed & (uint8_t)-pressed;        // (two at once: the first)
+    else if (!(held & way)) way = held & (uint8_t)-held;
+    return held ? way : 0;
 }
 
-// ---- the start, and the loop ------------------------------------------------------------
-static void rows_start(void) {
-    say(ROW_TITLE, C_LYELLOW, "%s", NAME);
-    say(ROW_BY, C_GRAY, "BY %s", BY);
-    say(ROW_RESET, C_GRAY, "RESET: BACK TO THE MENU");
+static void controls(void) {
+    uint8_t joy, fire, lines;
+    cvf_input(&joy, &fire, &lines);                     // low = pressed
+    const int key = cvin_decode_key(lines);
+    uint32_t dirs = 0, buttons = 0;
+    gamepad_t p;
+    if (cvusb_pad(0, &p)) {
+        dirs = cvusb_pad_dirs(&p);
+        buttons = p.buttons;
+    }
+    // the board's bits: right 1, left 2, up 4, down 8
+    uint8_t held = 0;
+    if (!(joy & 2) || (dirs & GP_RIGHT)) held |= 0x01;
+    if (!(joy & 8) || (dirs & GP_LEFT)) held |= 0x02;
+    if (!(joy & 1) || (dirs & GP_UP)) held |= 0x04;
+    if (!(joy & 4) || (dirs & GP_DOWN)) held |= 0x08;
+    const bool punch = (fire & 3) != 3 || (buttons & (GP_SOUTH | GP_EAST | GP_WEST | GP_NORTH));
+    const bool coin_key = key == CVIN_STAR || key == CVIN_HASH || (buttons & GP_MINUS);
+    pp.in_p1 = (uint8_t)(four_way(held) | (punch ? 0x10 : 0));
+    pp.in_system = (uint8_t)((arc_coin(&coin, coin_key) ? 0x80 : 0) | (key == 1 || (buttons & GP_PLUS) ? 0x04 : 0) |
+                             (key == 2 ? 0x08 : 0));
 }
+
+// ---- the board's VBLANK --------------------------------------------------------------------
+static void on_vblank(void) { keep[arc_run_vblank(&run, pp_now_cycles())] = pp.v; }
 
 int main(void) {
-    // First thing: the console is parked, waiting for a cartridge to appear.
     static const cvf_config_t cfg = {gbkernel_bin, GBKERNEL_BIN_LEN, handoff_bin, HANDOFF_BIN_LEN};
     cvf_start(&cfg);
     cvd_start();
-    picture_start();
-    cvin_init(&in);
-    leave_note(NAME);
-    rows_start();
-    cvusb_start();              // after the kernel's start: a host, for what is plugged into the hub
+    cvf_note("POPEYE");
+    arc_screen_init(&screen);
+    arc_dac_init(&dac);
+    cvusb_start();
+    load_roms();
+    pp_power_on();
+    pp_on_vblank = on_vblank;
+    ppsnd_cart_init();
 
-    // YOUR CODE: set up your plugin here
-
-    bool pending = false;       // a list is made and not taken yet
-    uint32_t seen = 0;
+    arc_run_start(&run, pp_cycles(), ARC_CYCLES_Q16(PP_CLOCK), 2600, 4);
+    const uint32_t frames0 = cvf_frames(), published0 = published;
+    uint32_t t_note = time_us_32(), busy = 0, lists = 0, pictures = 0;
+    static int16_t samples[ARC_PCM_N];
     for (;;) {
-        const uint32_t t = time_us_32();
-        // Every pass: is the console still on, has RESET been pressed? On
-        // RESET this doesn't return: the cart goes back to the menu.
-        cvf_task(t);
-        cvusb_task();           // every pass: the USB port's work (it never waits)
-        // Never drop a list: shown[] already counts on it. Offer it until it is taken.
-        if (pending && cvf_publish(list, len)) pending = false;
-        if (pending || cvf_frames() == seen) continue;
-        seen = cvf_frames();                            // a TV frame has started: make the list for the next
-        uint8_t joy, fire, key;
-        cvf_input(&joy, &fire, &key);                   // the controller, as the console read it this frame
-        cvin_frame(&in, joy, fire, key);
-        step();
-        picture();
-        len = 0;
-        cost = 480;                                     // the kernel's own start of a frame
-        sound();                                        // the whole sound chip, every list
-        diff(BLANK_LIMIT, 23);                          // the blank part: 23 cycles a byte
-        list[len++] = 0;
-        cost += END_T;
-        diff(LIST_LIMIT, 31);                           // while the picture is drawn: 31
-        list[len++] = 0;
-        pending = true;
+        const uint32_t t0 = time_us_32();
+        controls();
+        pp_run_to_cycles(arc_run_next(&run));
+        const int k = arc_run_picture(&run, screen.dirty);
+        if (k >= 0) ppcv_draw(&screen, &keep[k]);
+        ppsnd_cart(samples, ARC_PCM_N);
+        const size_t n = arc_screen_pcm_list(&screen, list, arc_dac_samples(&dac, samples, ARC_PCM_N));
+        busy += time_us_32() - t0;
+        lists++;
+        send(n);
+        if (time_us_32() - t_note >= 1000000) {
+            // lists the console ran again: its frames less the lists it was given
+            const uint32_t ran = cvf_frames() - frames0, given = published - published0;
+            const uint32_t late = ran > given + 1 ? ran - given - 1 : 0;
+            const uint32_t avg10 = lists ? busy / lists / 100 : 0;  // tenths of a millisecond
+            static char note[40];
+            snprintf(note, sizeof note, "POPEYE %lu/s %lu late %lu.%lums", (unsigned long)(run.pictures - pictures),
+                     (unsigned long)late, (unsigned long)(avg10 / 10), (unsigned long)(avg10 % 10));
+            cvf_note(note);
+            pictures = run.pictures;
+            busy = lists = 0;
+            t_note += 1000000;
+        }
     }
 }

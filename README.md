@@ -1,33 +1,63 @@
 # Popeye
 
-Nintendo's 1982 arcade game Popeye, played from your own MAME set.
+Nintendo's 1982 arcade game Popeye on the ColecoVision. It runs the
+arcade board's own program from your MAME set, so it plays like the
+arcade.
 
 ## Controls
 
-- Stick, fire buttons and keypad: shown on the TV and counted as you press them
-- A USB game pad: works like the console's controller. The d-pad or left stick is the stick, B and A are the fire buttons, and X and Y are the keypad's \* and #. Its buttons and sticks show on the TV.
-- RESET, or both fire buttons and \* held for 2 seconds (Select and Start on a USB pad): back to the cart's menu
+- Stick, or a USB pad's d-pad or left stick: move (4 ways, the last one pressed wins)
+- Either fire button, or a pad's A, B, X or Y: punch
+- Keypad `*` or `#`, or a pad's minus (Select): coin
+- Keypad 1, or a pad's plus (Start): one player
+- Keypad 2: two players (they take turns on controller 1)
+- RESET, or both fire buttons and `*` held for 2 seconds: back to the cart's menu
 
 ## What it needs
 
-- For game pads, you need a powered USB hub between them and the cart, because the cart can't power them.
-- Its files go in `/POPEYE` on the card.
+- MAME's `popeye.zip` (the "popeye" set, MAME 0.288) in `/POPEYE` on the card. `/POPEYE.ZIP` works too, or the 13 ROM files on their own in `/POPEYE`.
+- Without them it shows which ROMs are missing.
+- For a USB pad, a powered USB hub between the pad and the cart.
 
 ## Credits
 
+- MAME 0.288's Popeye driver (`popeye.cpp`, `nl_popeye.cpp`), by smf, Nicola Salmoria and Couriersud, BSD 3-Clause: <https://github.com/mamedev/mame>
+- MAME 0.288's Z80 (Juergen Buchmueller, Andrei I. Holub), scheduler (Aaron Giles) and AY-3-8910 (Couriersud), in C in the plugin kit's `lib/`, BSD 3-Clause: <https://github.com/mamedev/mame>
 - Parrot Cart plugin template and SDK, by the Parrot Cart contributors, MIT: <https://github.com/plasticbugs/parrot-plugin-template>
 - TinyUSB, by Ha Thach and contributors, MIT: <https://github.com/hathach/tinyusb>
 - Raspberry Pi Pico SDK, BSD 3-Clause: <https://github.com/raspberrypi/pico-sdk>
 
-Source: put your repository's address here.
+Popeye is a trademark of King Features Syndicate. The game is Nintendo's. No ROMs come with this plugin.
+
+Source: <https://github.com/plasticbugs/parrot-plugin-popeye>
 
 ## License
 
 BSD-3-Clause. See LICENSE. THIRD-PARTY.md lists the parts that came from other projects.
 
-## Building
+## How it works
 
-Your code is in `src/main.c`, where it says YOUR CODE. To build `build/POPEYE.CVP`:
+The board is MAME 0.288's driver in C (`src/pp.c`): the Z80 at 4 MHz
+with the scrambled program decrypted at load, the NMI and watchdog
+taken from the I register, the protection chip, the sprite DMA at each
+VBLANK and the AY-3-8910 at 2 MHz. The picture (`src/ppvid.c`) is drawn
+the way MAME draws it, sprites in the hardware's 64 places a line.
+
+MAME's screen is 512 x 448, and every layer is drawn at twice its
+pixel size, so the console gets the board's picture at half size,
+256 x 224 (`src/ppcv.c`):
+
+- The score line is the top 8 lines, at full size, 14 pixels in from each edge.
+- The rest, 216 lines, is scaled to 184 lines (32 pairs of lines become one), keeping every column.
+- Sprites are 8 x 8 instead of 16 x 16.
+- Colours map to the TMS9918's 15 by the game's palette bank.
+- Only the lines that changed since the last picture are made again.
+
+The sound (`src/ppsnd.c`) is the AY's three outputs through the board's
+resistor network from `nl_popeye.cpp`, sent as samples through the
+console's DAC.
+
+## Building
 
 ```sh
 cmake -B build -G Ninja \
@@ -35,8 +65,25 @@ cmake -B build -G Ninja \
 ninja -C build
 ```
 
+That makes `build/POPEYE.CVP`.
+
+## Tests
+
+With MAME's ColecoVision BIOS in `MAME_ROMPATH` and the set in `POPEYE_ROMS`:
+
+```sh
+MAME_ROMPATH=~/mame/roms POPEYE_ROMS=~/mame/roms/popeye.zip \
+  test/run.sh popeye popeye-usb
+```
+
+- `popeye` runs `popeye-noroms`, the screen and note with no ROMs, then 70 seconds of a coin, a start and play (`test/popeye.script`), every list back to back.
+- `popeye-usb` does a coin, a start and some play with a USB pad.
+
+`test/pp/build.sh OUT` builds `pphost`, the board on the Mac, which
+writes MAME-compare dumps, pictures and sound to check against MAME
+(`tools/mame-compare`). `test/pp/armcount.sh POPEYE.ZIP` times each
+list on a model of the cart's M33 (`tools/armcount`).
+
 - docs/getting-started.md: installing the tools, and using the card
-- docs/features.md: the features and how to use them
-- docs/testing.md: `test/run.sh popeye popeye-usb` tries it on a model of the console
-- docs/simulator.md: `sim/run.sh src` plays it in a window, with sound and controls
+- docs/testing.md: the tests
 - docs/release-checklist.md: what to check before you tag a release
