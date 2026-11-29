@@ -194,8 +194,17 @@ int main(void) {
             const uint32_t late = ran > given + 1 ? ran - given - 1 : 0;
             const uint32_t avg10 = lists ? busy / lists / 100 : 0;  // tenths of a millisecond
             static char note[40];
+            // (the menu shows 32 characters of the note. GCC sees that huge numbers would
+            // cut it short: they don't come here)
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-truncation"
+#endif
             snprintf(note, sizeof note, "POPEYE %lu/s %lu late %lu.%lums", (unsigned long)(run.pictures - pictures),
                      (unsigned long)late, (unsigned long)(avg10 / 10), (unsigned long)(avg10 % 10));
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
             cvf_note(note);
             pictures = run.pictures;
             busy = lists = 0;

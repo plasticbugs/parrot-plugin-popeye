@@ -409,6 +409,9 @@ last wins.
 
 ### The ROM set
 
+The README and `CART-README.md` say "Galaga is a trademark of its owner.
+This plugin isn't made or approved by them.", with no company named as
+the owner (`docs/readme-spec.md`).
 The user's own MAME set goes in the plugin's `HOME` folder on the card,
 as the zip MAME uses (`/DKONG/dkong.zip`) or as its loose files. The SDK
 reads the zip: `swzip.h` lists its entries and inflates them (add
