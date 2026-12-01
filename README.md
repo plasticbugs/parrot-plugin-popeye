@@ -25,6 +25,7 @@ arcade.
 - MAME 0.288's Z80 (Juergen Buchmueller, Andrei I. Holub), scheduler (Aaron Giles) and AY-3-8910 (Couriersud), in C in the plugin kit's `lib/`, BSD 3-Clause: <https://github.com/mamedev/mame>
 - Parrot Cart plugin template and SDK, by the Parrot Cart contributors, MIT: <https://github.com/plasticbugs/parrot-plugin-template>
 - TinyUSB, by Ha Thach and contributors, MIT: <https://github.com/hathach/tinyusb>
+- OGX-Mini's Xbox pad drivers, by wiredOpposite, OpenStickCommunity, Jason Skuby and Ryan Wendland, MIT: <https://github.com/wiredopposite/OGX-Mini>
 - Raspberry Pi Pico SDK, BSD 3-Clause: <https://github.com/raspberrypi/pico-sdk>
 
 Popeye is a trademark of its owner. This plugin isn't made or approved by them. No ROMs come with this plugin.
