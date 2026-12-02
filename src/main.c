@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Parrot Cart
 //
 // Popeye: Nintendo's 1982 arcade game, played from the user's own MAME set
-// ("popeye") on the card. The board (pp.c) is MAME 0.288's driver, its Z80,
+// ("popeye": NEEDS /ARCADE/popeye.zip, wherever the menu found it, or under
+// an older menu /ARCADE, then /POPEYE). The board (pp.c) is MAME 0.288's driver, its Z80,
 // scheduler and AY the kit's lib/; its picture goes to the console 8 pixels
 // at a time (ppcv.c) and its sound as samples through the console's DAC
 // (ppsnd.c), in lists that run back to back (lib/arcade).
@@ -75,16 +76,17 @@ static void text(int col, int row, const char *s, uint8_t colour) {
         }
 }
 
-static void __attribute__((noreturn)) stop(const char *l1, const char *l2, const char *note) {
+// l1, l2: what's wrong; h1, h2: what to do
+static void __attribute__((noreturn)) stop(const char *l1, const char *l2, const char *h1, const char *h2,
+                                           const char *note) {
     size_t room;
     px = ppcv_scratch(&room);
     memset(px, ARC_BLACK, ARC_W * ARC_H);
     text(3, 3, "POPEYE", 11);
     text(3, 6, l1, 15);
     text(3, 7, l2, 15);
-    text(3, 10, "PUT MAME'S POPEYE.ZIP", 14);
-    text(3, 11, "(THE 'POPEYE' SET) IN", 14);
-    text(3, 12, "/POPEYE ON THE CARD.", 14);
+    text(3, 10, h1, 14);
+    text(3, 11, h2, 14);
     text(3, 20, "RESET: BACK TO THE MENU", 14);
     arc_screen_canvas(&screen, px);
     cvf_note(note);
@@ -95,17 +97,20 @@ static void __attribute__((noreturn)) stop(const char *l1, const char *l2, const
 
 static void load_roms(void) {
     if (!cvsd_card_in() || !(cvsd_resume() || cvsd_init()) || fs_mount(&fs, cvsd_read) != FS_OK)
-        stop("NO CARD.", "", "POPEYE: no card");
-    // into the picture's buffer, in two groups (pproms.h), the zip's pieces after them
+        stop("NO CARD.", "", "PUT MAME'S POPEYE.ZIP", "IN /ARCADE ON THE CARD", "POPEYE: no card");
+    // into the picture's buffer, in two groups (pproms.h), the zip's pieces
+    // after them: each from the set the menu found and the rest of its
+    // folder, or under an older menu /ARCADE, then /POPEYE and /POPEYE.ZIP
     size_t room;
     uint8_t *scratch = ppcv_scratch(&room);
     size_t used = pp_roms_place(scratch, 0);
-    uint32_t found = arc_roms_load(&fs, "/POPEYE", "/POPEYE.ZIP", pp_rom_list, PP_GROUP0_N, scratch + used,
-                                   (uint32_t)(room - used), tick);
+    bool menu;
+    uint32_t found = arc_roms_need(&fs, 0, CVPLUGIN_NEED0, "/POPEYE", "/POPEYE.ZIP", pp_rom_list, PP_GROUP0_N,
+                                   scratch + used, (uint32_t)(room - used), tick, &menu);
     if (found == ARC_ROMS_ALL(PP_GROUP0_N)) pp_roms_finish(0);
     used = pp_roms_place(scratch, 1);
-    found |= arc_roms_load(&fs, "/POPEYE", "/POPEYE.ZIP", pp_rom_list + PP_GROUP0_N, PP_ROMS_N - PP_GROUP0_N,
-                           scratch + used, (uint32_t)(room - used), tick)
+    found |= arc_roms_need(&fs, 0, CVPLUGIN_NEED0, "/POPEYE", "/POPEYE.ZIP", pp_rom_list + PP_GROUP0_N,
+                           PP_ROMS_N - PP_GROUP0_N, scratch + used, (uint32_t)(room - used), tick, NULL)
              << PP_GROUP0_N;
     if (found != ARC_ROMS_ALL(PP_ROMS_N)) {
         const char *first;
@@ -116,7 +121,11 @@ static void load_roms(void) {
         for (char *c = l2; *c; c++)
             if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 32);
         snprintf(note, sizeof note, "POPEYE: %d missing: %s", missing, first);   // (32 characters at most)
-        stop(l1, l2, note);
+        if (menu) {                     // the set the menu gave: it asks for another next time
+            cvsd_need_bad(0);
+            stop(l1, l2, "THAT ISN'T POPEYE'S SET", "PICK IT AGAIN NEXT TIME", note);
+        }
+        stop(l1, l2, "PUT MAME'S POPEYE.ZIP", "IN /ARCADE ON THE CARD", note);
     }
     pp_roms_finish(1);
     ppcv_init();                        // the sprites at half size, from the scratch

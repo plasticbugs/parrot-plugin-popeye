@@ -126,6 +126,14 @@ typedef struct {
 
 static uint8_t sec[512];                // (not on the stack: a plugin's is small)
 
+// The finding, run once a start: built small rather than fast (a plugin's
+// code is in its RAM). The reading (card_read, arc_roms_take) stays fast.
+#if defined(__GNUC__) && !defined(__clang__)
+#define ARC_SMALL __attribute__((noinline, optimize("Os")))
+#else
+#define ARC_SMALL __attribute__((noinline))
+#endif
+
 // n bytes of the open file from pos
 static bool card_read(void *p, uint32_t pos, uint8_t *dst, uint32_t n) {
     const card_ctx_t *c = p;
@@ -141,23 +149,62 @@ static bool card_read(void *p, uint32_t pos, uint8_t *dst, uint32_t n) {
     return true;
 }
 
-static uint32_t take_file(fs_t *fs, const fs_file_t *f, const arc_rom_t *roms, int n, uint32_t found, uint8_t *buf,
+ARC_SMALL static uint32_t take_file(fs_t *fs, const fs_file_t *f, const arc_rom_t *roms, int n, uint32_t found, uint8_t *buf,
                           uint32_t max, void (*tick)(void)) {
     if (f->is_dir || f->size > 0x1000000 || fs_open(fs, f) != FS_OK) return found;
     card_ctx_t c = {fs, tick};
     return arc_roms_take(card_read, &c, (uint32_t)f->size, roms, n, found, buf, max);
 }
 
+static fs_dir_t dir;                    // (too big for the stack)
+
+// every file in the folder home but the one whose first cluster is skip (0: none)
 // (each file as the listing comes to it: a listing keeps its place through
 // a file's reads, fsro.h; fs_dir_next gives 1 for each entry)
-uint32_t arc_roms_load(fs_t *fs, const char *home, const char *zip, const arc_rom_t *roms, int n, uint8_t *buf,
-                       uint32_t max, void (*tick)(void)) {
-    static fs_dir_t dir;                // (too big for the stack)
+ARC_SMALL static uint32_t take_folder(fs_t *fs, const char *home, uint32_t skip, const arc_rom_t *roms, int n, uint32_t found,
+                            uint8_t *buf, uint32_t max, void (*tick)(void)) {
     const uint32_t all = ARC_ROMS_ALL(n > ARC_ROMS_MAX ? ARC_ROMS_MAX : n);
-    uint32_t found = 0;
     fs_file_t e;
-    if (home && fs_dir_open_path(fs, &dir, home) == FS_OK)
-        while (found != all && fs_dir_next(fs, &dir, &e) == 1) found = take_file(fs, &e, roms, n, found, buf, max, tick);
+    if (found != all && home && fs_dir_open_path(fs, &dir, home) == FS_OK)
+        while (found != all && fs_dir_next(fs, &dir, &e) == 1)
+            if (!skip || e.first_clus != skip) found = take_file(fs, &e, roms, n, found, buf, max, tick);
+    return found;
+}
+
+ARC_SMALL uint32_t arc_roms_load(fs_t *fs, const char *home, const char *zip, const arc_rom_t *roms, int n, uint8_t *buf,
+                       uint32_t max, void (*tick)(void)) {
+    const uint32_t all = ARC_ROMS_ALL(n > ARC_ROMS_MAX ? ARC_ROMS_MAX : n);
+    uint32_t found = take_folder(fs, home, 0, roms, n, 0, buf, max, tick);
+    fs_file_t e;
     if (zip && found != all && fs_find(fs, zip, &e) == FS_OK) found = take_file(fs, &e, roms, n, found, buf, max, tick);
+    return found;
+}
+
+// path's file f, then the rest of its folder. The folder's path is put in
+// sec, which take_folder needs only until the folder is open (sec is then
+// card_read's again).
+ARC_SMALL static uint32_t take_here(fs_t *fs, const char *path, const fs_file_t *f, const arc_rom_t *roms, int n,
+                                    uint32_t found, uint8_t *buf, uint32_t max, void (*tick)(void)) {
+    found = take_file(fs, f, roms, n, found, buf, max, tick);
+    size_t len = 0, slash = 0;             // (strrchr would bring in newlib's strchr)
+    for (; path[len]; len++)
+        if (path[len] == '/') slash = len + 1;
+    if (!slash || slash > sizeof sec) return found;
+    memcpy(sec, path, slash - 1);
+    sec[slash - 1] = 0;
+    return take_folder(fs, slash > 1 ? (const char *)sec : "/", f->first_clus, roms, n, found, buf, max, tick);
+}
+
+ARC_SMALL uint32_t arc_roms_need(fs_t *fs, int k, const char *dflt, const char *home, const char *zip, const arc_rom_t *roms, int n,
+                       uint8_t *buf, uint32_t max, void (*tick)(void), bool *menu) {
+    const uint32_t all = ARC_ROMS_ALL(n > ARC_ROMS_MAX ? ARC_ROMS_MAX : n);
+    fs_file_t f;
+    const char *path = cvsd_need(k, &f);
+    if (menu) *menu = path != NULL;
+    if (path) return take_here(fs, path, &f, roms, n, 0, buf, max, tick);
+    uint32_t found = 0;
+    if (dflt && fs_find(fs, dflt, &f) == FS_OK && !f.is_dir) found = take_here(fs, dflt, &f, roms, n, found, buf, max, tick);
+    if (found != all) found = take_folder(fs, home, 0, roms, n, found, buf, max, tick);
+    if (zip && found != all && fs_find(fs, zip, &f) == FS_OK) found = take_file(fs, &f, roms, n, found, buf, max, tick);
     return found;
 }

@@ -60,7 +60,7 @@ fi
 # one list into the next, instead of failing lists longer than a frame.
 run() {
     run_one "$@"
-    unset PC_SCRIPT PC_END PC_CARD PC_OPEN PC_ID PC_NO_PSRAM PC_NO_LAUNCH PC_BACK_TO_BACK PC_B2B_T PC_B2B_PSG
+    unset PC_SCRIPT PC_END PC_CARD PC_OPEN PC_ID PC_NO_PSRAM PC_NO_LAUNCH PC_BACK_TO_BACK PC_B2B_T PC_B2B_PSG PC_NEED0 PC_NEED1 PC_NEED2 PC_NEED3
 }
 run_one() {
     name=$1; dir=$2; shift 2
@@ -79,12 +79,12 @@ run_one() {
     set +f; IFS=' 	'"$nl"
     if [ $built = 0 ]; then
         echo "  the Mac build FAILED:"; sed 's/^/    /' "$o/build.log" | head -20; status=1
-        unset PC_SCRIPT PC_OPEN PC_CARD PC_NO_PSRAM PC_END PC_BACK_TO_BACK PC_B2B_T PC_B2B_PSG; return 0
+        unset PC_SCRIPT PC_OPEN PC_CARD PC_NO_PSRAM PC_END PC_BACK_TO_BACK PC_B2B_T PC_B2B_PSG PC_NEED0 PC_NEED1 PC_NEED2 PC_NEED3; return 0
     fi
     if grep -v '^ld: warning' "$o/build.log" | grep -q 'warning:'; then echo "  FAIL: warnings:"; grep 'warning:' "$o/build.log" | sed 's/^/    /' | head; status=1; fi
     PC_OUT=$o "$o/run" || status=1
     # (sh keeps a function's VAR=value prefixes set after it: not into the next run)
-    unset PC_SCRIPT PC_OPEN PC_CARD PC_NO_PSRAM PC_END PC_BACK_TO_BACK PC_B2B_T PC_B2B_PSG
+    unset PC_SCRIPT PC_OPEN PC_CARD PC_NO_PSRAM PC_END PC_BACK_TO_BACK PC_B2B_T PC_B2B_PSG PC_NEED0 PC_NEED1 PC_NEED2 PC_NEED3
     for want in "$@"; do
         grep -Eq -- "$want" "$o/log.txt" || { echo "  FAIL: nothing in $o/log.txt matches: $want"; status=1; }
     done
@@ -270,6 +270,33 @@ if wanted popeye-usb; then
     PC_BACK_TO_BACK=1 PC_END=12000 PC_CARD=$out/popeye-usb.cdr \
         PC_SCRIPT="1500:pad=minus 1700:pad= 3000:pad=plus 3200:pad= 6000:pad=left 7000:pad=left+south 7200:pad=right 9000:pad= 11900:snap=usb" \
         run popeye-usb "$kit/src" $pp_src 'usb: the port is a host' 'note "POPEYE [0-9]+/s 0 late'
+  fi
+fi
+# The set the menu found (firmware 1.11, PC_NEED0) when it isn't Popeye's:
+# the screen says which files are missing, and the menu is told it was
+# the wrong one (cvsd_need_bad), so it asks for another next time
+if wanted popeye-wrong; then
+    tree=$out/popeye-wrong-tree
+    rm -rf "$tree"; mkdir -p "$tree/MAME"
+    python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1], "w").writestr("readme.txt", "not a ROM")' "$tree/MAME/popeye.zip"
+    "$kit/tools/mkcard.sh" "$tree" "$out/popeye-wrong.cdr" fat32 >/dev/null
+    # shellcheck disable=SC2086
+    PC_END=1500 PC_CARD=$out/popeye-wrong.cdr PC_NEED0=/MAME/popeye.zip run popeye-wrong "$kit/src" $pp_src \
+        'note "POPEYE: 13 missing: tpp2-c.7a"' 'cvsd_need_bad\(0\): /MAME/popeye.zip'
+fi
+# With POPEYE_ZIP=popeye.zip (the user's own set; POPEYE_ROMS does too):
+# the set where the menu found it, in a folder of the user's own
+if wanted popeye-need; then
+  need_zip=${POPEYE_ZIP:-$POPEYE_ROMS}
+  if [ -z "$need_zip" ]; then echo "popeye-need"; echo "  (left out: POPEYE_ZIP isn't set)"
+  else
+    tree=$out/popeye-need-tree
+    rm -rf "$tree"; mkdir -p "$tree/MAME/roms"
+    cp "$need_zip" "$tree/MAME/roms/popeye.zip"
+    "$kit/tools/mkcard.sh" "$tree" "$out/popeye-need.cdr" fat32 >/dev/null
+    # shellcheck disable=SC2086
+    PC_BACK_TO_BACK=1 PC_END=3000 PC_CARD=$out/popeye-need.cdr PC_NEED0=/MAME/roms/popeye.zip \
+        run popeye-need "$kit/src" $pp_src 'note "POPEYE [0-9]+/s'
   fi
 fi
 # ---- the examples ----
