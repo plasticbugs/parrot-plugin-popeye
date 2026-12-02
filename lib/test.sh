@@ -10,7 +10,7 @@ out=$(mktemp -d "${TMPDIR:-/tmp}/parrotcart-lib.XXXXXX")
 trap 'rm -rf "$out"' EXIT
 flags="-std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -Wall -Wextra -Wno-missing-field-initializers"
 sdk=$kit/sdk/firmware/revc/sdk
-for t in z80 z80-compact z80-compact2 z80lite sched mcs48 sp0250 ay8910 m6809 m6800 wsg scalen dial nescv nescv-fast arcade; do
+for t in z80 z80-compact z80-compact2 z80lite sched mcs48 sp0250 ay8910 m6809 m6800 wsg scalen dial nescv nescv-fast arcade dips; do
     extra= src=$t
     case $t in
         z80-compact) src=z80 extra=-DZ80_COMPACT ;;
@@ -20,6 +20,7 @@ for t in z80 z80-compact z80-compact2 z80lite sched mcs48 sp0250 ay8910 m6809 m6
         nescv) extra="$kit/lib/nescv/nescv.c" ;;
         nescv-fast) src=nescv extra="-DNESCV_FAST_KEYS $kit/lib/nescv/nescv.c" ;;
         ay8910) extra=-lm ;;
+        dips) extra="$kit/lib/dips/dips.c" ;;
         arcade) extra="$kit/lib/arcade/arclist.c $kit/lib/arcade/arcdac.c $kit/lib/arcade/arcscreen.c
             $kit/lib/arcade/arcroms.c $sdk/swzip.c $sdk/../sdplayer/fsro.c -lm" ;;
     esac
@@ -27,3 +28,12 @@ for t in z80 z80-compact z80-compact2 z80lite sched mcs48 sp0250 ay8910 m6809 m6
     $cc $flags -I"$kit/lib" -I"$sdk" "$kit/lib/$src/test.c" $extra -o "$out/$t"
     "$out/$t"
 done
+# lib/dips's card code builds (the plugins' tests write and read the file)
+# shellcheck disable=SC2086
+$cc $flags -I"$kit/lib" -I"$sdk" -c "$kit/lib/dips/dipscard.c" -o "$out/dipscard.o"
+# shellcheck disable=SC2086
+$cc $flags -DDIPS_NO_CREATE '-DCVPLUGIN_NEED0="/ARCADE/game.zip"' -I"$kit/lib" -I"$sdk" -c "$kit/lib/dips/dipscard.c" -o "$out/dipscard-nocreate.o"
+# and its page on lib/arcade's screen
+printf '#include "dips/dipsarc.h"\n' > "$out/dipsarc.c"
+# shellcheck disable=SC2086
+$cc $flags -I"$kit/lib" -I"$sdk" -I"$sdk/../midihello" -c "$out/dipsarc.c" -o "$out/dipsarc.o"

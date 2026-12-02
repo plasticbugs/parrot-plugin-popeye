@@ -21,6 +21,7 @@ to the plugin's sources, or include it where its README says.
 | `m6800/` | the 6800, 6802 and 6808 | BSD 3-Clause (MAME) |
 | `nescv/` | a frame plugin's picture encoder: an emulator's picture as the frame kernel's lists, a band at a time | LGPL 2.1 (the NES plugin) |
 | `arcade/` | an arcade plugin's lists with samples, DAC, picture, loop, coin, and ROMs from the card | MIT |
+| `dips/` | an arcade board's DIP switches on a settings page (keypad 3), by MAME's names, kept on the card as `<set>.dip` (`USES dips`); `tools/mkdips.py` makes the table from MAME; `dips_frame()` runs the page in the plugin's loop | MIT |
 
 The MAME cores came from the cart's arcade plugins (Time Pilot, Star
 Trek, Donkey Kong Jr., Robotron). Each was checked by building its
@@ -54,6 +55,10 @@ CUS30 added. It makes the same samples as MAME: it was checked against
 MAME's own output with Galaga, Ms. Pac-Man, Mappy and Rolling Thunder,
 and against the Mappy plugin. Its README says how, and how a board makes
 the cart's samples from it.
+
+`dips/` came from the Dig Dug plugin's settings page. Its README says
+what a plugin adds around it (stopping the board, the picture back, a
+restart) and how Dig Dug's was checked against MAME.
 
 A plugin that uses one keeps its license with it: the folder's `LICENSE`
 and a credit in the plugin's README.
