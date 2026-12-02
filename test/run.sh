@@ -235,8 +235,9 @@ b2b_fails() {
 # run's folder, add what your plugin's log must show, as grep -E patterns:
 # its note ('note "Saved"'), PSG bytes ('psg 9F'), MIDI ('midi 90 3C').
 # Popeye's own sources: the board's files in src/ and the kit's lib/ they use
-# (the settings page's file made by the menu, as on the cart: DIPS_NO_CREATE)
-pp_src="--src ../lib/arcade/arc*.c --src ../lib/ay8910/ay8910.c --src ../lib/scalen/scalen.c --define DIPS_NO_CREATE"
+# (lib/dips and its DIPS_NO_CREATE come from the CMakeLists.txt, through
+# test/host/plugin.cmake)
+pp_src="--src ../lib/arcade/arc*.c --src ../lib/ay8910/ay8910.c --src ../lib/scalen/scalen.c"
 
 # a file's bytes on a card image, in hex, or "none" (card_bytes IMAGE /PATH)
 card_bytes() (
