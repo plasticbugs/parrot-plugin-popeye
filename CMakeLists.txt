@@ -22,6 +22,7 @@ target_sources(popeye PRIVATE
     ${PARROTCART_DIR}/lib/arcade/arclist.c ${PARROTCART_DIR}/lib/arcade/arcdac.c
     ${PARROTCART_DIR}/lib/arcade/arcscreen.c ${PARROTCART_DIR}/lib/arcade/arcroms.c
     ${PARROTCART_DIR}/lib/ay8910/ay8910.c ${PARROTCART_DIR}/lib/scalen/scalen.c
+    ${PARROTCART_DIR}/lib/dips/dips.c ${PARROTCART_DIR}/lib/dips/dipscard.c
     ${PARROTCART_SDK}/sdk/swzip.c)
 parrotcart_frames(popeye BACK_TO_BACK)  # lists with samples, back to back (lib/arcade)
 
@@ -43,9 +44,20 @@ set_source_files_properties(src/ppcv.c src/ppsnd.c ${PARROTCART_DIR}/lib/ay8910/
 #                                 OPENS needs it to read its file)
 # To add one later, add its word here and its code to src/main.c.
 cvcart_features(popeye PADS CARD)
+# The USB code at -Os, as the kit builds it now (its CVUSB_OPTIMIZE): only
+# core 0 runs it, from a 1 ms timer, and at -O3 it took the RAM the
+# settings page needs.
+file(GLOB_RECURSE usb_os ${PICO_TINYUSB_PATH}/src/*.c)
+foreach(f cvpad.c swpro.c hidpad.c xinput.c cvusb.c)
+    list(APPEND usb_os ${PARROTCART_SDK}/sdk/${f})
+endforeach()
+set_property(SOURCE ${usb_os} APPEND PROPERTY COMPILE_OPTIONS -Os)
+# The settings page's file (lib/dips) is made by the menu (firmware 1.14,
+# USES dips below): fsro's code that makes files would take 20 KB of RAM.
+set_property(SOURCE ${PARROTCART_DIR}/lib/dips/dipscard.c APPEND PROPERTY COMPILE_DEFINITIONS DIPS_NO_CREATE)
 
 # The plugin (docs/plugin-rules.md): the ID is yours for good; the version
 # is the release's tag without its v.
-cvcart_plugin(popeye ID parrotcart.popeye NAME "Popeye" VERSION 0.1.5 BY "Parrot Cart"
+cvcart_plugin(popeye ID parrotcart.popeye NAME "Popeye" VERSION 0.1.6 BY "Parrot Cart"
               ICON src/icon.txt README README.md FILE POPEYE.CVP
-              NEEDS /ARCADE/popeye.zip)
+              NEEDS /ARCADE/popeye.zip USES dips)

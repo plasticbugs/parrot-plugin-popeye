@@ -11,12 +11,14 @@ arcade.
 - Keypad `*` or `#`, or a pad's minus (Select): coin
 - Keypad 1, or a pad's plus (Start): one player
 - Keypad 2: two players (they take turns on controller 1)
+- Keypad 3, or a pad's Home button: the settings page (lives, difficulty and the other DIP switches)
 - RESET, or both fire buttons and `*` held for 2 seconds: back to the cart's menu
 
 ## What it needs
 
 - MAME's `popeye.zip` (the "popeye" set, MAME 0.288), anywhere on the card, as the zip or as its 13 loose files. The cart looks for `/ARCADE/popeye.zip` first. If it isn't there, the cart asks you to pick it the first time and remembers where it is. For loose files, pick any one of them. Cart firmware older than 1.11 looks only in `/ARCADE` and `/POPEYE`, and at `/POPEYE.ZIP`.
 - Without them it shows which ROMs are missing.
+- Settings are kept in `popeye.dip` next to the set, with cart firmware 1.14 or later. Changing one restarts the game.
 - For a USB pad, a powered USB hub between the pad and the cart.
 
 ## Credits
@@ -79,6 +81,7 @@ MAME_ROMPATH=~/mame/roms POPEYE_ROMS=~/mame/roms/popeye.zip \
 
 - `popeye` runs `popeye-noroms`, the screen and note with no ROMs, then 70 seconds of a coin, a start and play (`test/popeye.script`), every list back to back.
 - `popeye-usb` does a coin, a start and some play with a USB pad.
+- `popeye-dips` (with `POPEYE_ZIP` or `POPEYE_ROMS`) opens the settings page, sets 4 lives and checks `popeye.dip` on the card and Olive's sign in a game, then the same card again, a card whose page is never opened, and a card with no `popeye.dip` (older firmware), where the change works but isn't saved.
 
 `test/pp/build.sh OUT` builds `pphost`, the board on the Mac, which
 writes MAME-compare dumps, pictures and sound to check against MAME

@@ -14,6 +14,12 @@
 //   keypad * or #, or a pad's minus            coin
 //   keypad 1, or a pad's plus                  one-player start
 //   keypad 2                                   two-player start
+//   keypad 3, or a pad's Home                  the settings page
+//
+// The settings page (lib/dips, src/popeye_dips.h) shows the board's DIP
+// switches by MAME's names, and keeps them in popeye.dip next to the set.
+// The game stops while it's up. Popeye reads its switches when it starts,
+// so a change starts the board again.
 //
 // The note on the menu after RESET: "POPEYE 60/s 0 late 9.1ms": pictures
 // a second over the last second, lists the console ran again because the
@@ -34,6 +40,8 @@
 #include "cvinput.h"
 #include "cvsd.h"
 #include "cvusb.h"
+#include "dips/dipsarc.h"
+#include "dips/dipscard.h"
 #include "font8.h"
 #include "gbkernel.h"
 #include "handoff.h"
@@ -41,6 +49,7 @@
 #include "ppcv.h"
 #include "pproms.h"
 #include "ppsnd.h"
+#include "popeye_dips.h"
 
 static arc_screen_t screen;
 static arc_dac_t dac;
@@ -49,6 +58,10 @@ static arc_coin_t coin;
 static uint8_t list[CVF_LIST_MAX];
 static fs_t fs;
 static pp_video_t keep[2];              // the picture's state at the VBLANK for each slot (arcrun.h)
+static dips_t dips;                     // the settings page, and the board's switches
+static char dips_dir[FS_LNAME];
+static const char *dips_where;          // the set's folder: popeye.dip goes there
+static uint8_t sector[512];
 
 // ---- the console ---------------------------------------------------------------------------
 static void tick(void) {
@@ -143,7 +156,13 @@ static uint8_t four_way(uint8_t held) {
     return held ? way : 0;
 }
 
-static void controls(void) {
+typedef struct {
+    uint8_t held;                       // the board's bits: right 1, left 2, up 4, down 8
+    bool punch, coin, start1, start2;
+    unsigned page;                      // the settings page's keys (dips_keys)
+} controls_t;
+
+static void controls(controls_t *c) {
     uint8_t joy, fire, lines;
     cvf_input(&joy, &fire, &lines);                     // low = pressed
     const int key = cvin_decode_key(lines);
@@ -153,21 +172,69 @@ static void controls(void) {
         dirs = cvusb_pad_dirs(&p);
         buttons = p.buttons;
     }
-    // the board's bits: right 1, left 2, up 4, down 8
     uint8_t held = 0;
     if (!(joy & 2) || (dirs & GP_RIGHT)) held |= 0x01;
     if (!(joy & 8) || (dirs & GP_LEFT)) held |= 0x02;
     if (!(joy & 1) || (dirs & GP_UP)) held |= 0x04;
     if (!(joy & 4) || (dirs & GP_DOWN)) held |= 0x08;
-    const bool punch = (fire & 3) != 3 || (buttons & (GP_SOUTH | GP_EAST | GP_WEST | GP_NORTH));
-    const bool coin_key = key == CVIN_STAR || key == CVIN_HASH || (buttons & GP_MINUS);
-    pp.in_p1 = (uint8_t)(four_way(held) | (punch ? 0x10 : 0));
-    pp.in_system = (uint8_t)((arc_coin(&coin, coin_key) ? 0x80 : 0) | (key == 1 || (buttons & GP_PLUS) ? 0x04 : 0) |
-                             (key == 2 ? 0x08 : 0));
+    c->held = held;
+    c->punch = (fire & 3) != 3 || (buttons & (GP_SOUTH | GP_EAST | GP_WEST | GP_NORTH));
+    c->coin = key == CVIN_STAR || key == CVIN_HASH || (buttons & GP_MINUS);
+    c->start1 = key == 1 || (buttons & GP_PLUS);
+    c->start2 = key == 2;
+    c->page = dips_keys(held & 0x04, held & 0x08, held & 0x02, held & 0x01, c->punch, key, -1, buttons & GP_HOME);
+}
+
+// the controls to the board, a list the game runs
+static void to_board(const controls_t *c) {
+    pp.in_p1 = (uint8_t)(four_way(c->held) | (c->punch ? 0x10 : 0));
+    pp.in_system = (uint8_t)((arc_coin(&coin, c->coin) ? 0x80 : 0) | (c->start1 ? 0x04 : 0) | (c->start2 ? 0x08 : 0));
 }
 
 // ---- the board's VBLANK --------------------------------------------------------------------
 static void on_vblank(void) { keep[arc_run_vblank(&run, pp_now_cycles())] = pp.v; }
+
+// the board at power on, with the page's switches
+static void board_start(void) {
+    pp_power_on();
+    pp.dsw0 = dips_port(&dips, 1, pp.dsw0);
+    pp.dsw1 = dips_port(&dips, 0, pp.dsw1);
+    pp_on_vblank = on_vblank;
+    ppsnd_cart_init();
+    arc_run_start(&run, pp_cycles(), ARC_CYCLES_Q16(PP_CLOCK), 2600, 4);
+    coin = (arc_coin_t){0};
+}
+
+// ---- the settings page (lib/dips) ------------------------------------------------------------
+// While it's up the board waits where it is, and the lists are plain ones:
+// the page and silence.
+static bool page_closed;                // the late count starts again
+
+static void page_open(void *ctx) {
+    (void)ctx;
+    dips_arc_open(&screen);
+}
+
+static void page_list(void *ctx) {
+    (void)ctx;
+    uint8_t psg[10];
+    const int np = arc_dac_silence(&dac, psg);
+    send(dips_arc_list(&dips, &screen, list, psg, np));
+}
+
+// the page closed: a change is kept (dips_frame saved it) and the board
+// starts again; either way the whole picture is drawn again
+static void page_back(void *ctx, bool changed) {
+    (void)ctx;
+    if (changed) {
+        if (!dips.saved) cvf_note("POPEYE: settings not saved");
+        board_start();
+    }
+    ppcv_invalidate();
+    page_closed = true;
+}
+
+static const dips_calls_t page = {page_open, page_list, page_back};
 
 int main(void) {
     static const cvf_config_t cfg = {gbkernel_bin, GBKERNEL_BIN_LEN, handoff_bin, HANDOFF_BIN_LEN};
@@ -178,17 +245,32 @@ int main(void) {
     arc_dac_init(&dac);
     cvusb_start();
     load_roms();
-    pp_power_on();
-    pp_on_vblank = on_vblank;
-    ppsnd_cart_init();
+    // the settings: popeye.dip next to the set, if it's there
+    fs_set_writer(&fs, cvsd_write);
+    dips_init(&dips, &popeye_dips);
+    dips_where = dips_folder(&fs, "/POPEYE", dips_dir);
+    dips_load(&dips, &fs, dips_where, sector);
+    board_start();
 
-    arc_run_start(&run, pp_cycles(), ARC_CYCLES_Q16(PP_CLOCK), 2600, 4);
-    const uint32_t frames0 = cvf_frames(), published0 = published;
+    uint32_t frames0 = cvf_frames(), published0 = published;
     uint32_t t_note = time_us_32(), busy = 0, lists = 0, pictures = 0;
     static int16_t samples[ARC_PCM_N];
     for (;;) {
         const uint32_t t0 = time_us_32();
-        controls();
+        controls_t c;
+        controls(&c);
+        if (!dips_frame(&dips, c.page, &fs, dips_where, sector, &page, NULL)) {
+            if (page_closed) {          // lists the page's card write held up aren't the game's
+                page_closed = false;
+                frames0 = cvf_frames();
+                published0 = published;
+                pictures = run.pictures;
+                busy = lists = 0;
+                t_note = time_us_32();
+            }
+            continue;
+        }
+        to_board(&c);
         pp_run_to_cycles(arc_run_next(&run));
         const int k = arc_run_picture(&run, screen.dirty);
         if (k >= 0) ppcv_draw(&screen, &keep[k]);

@@ -235,7 +235,36 @@ b2b_fails() {
 # run's folder, add what your plugin's log must show, as grep -E patterns:
 # its note ('note "Saved"'), PSG bytes ('psg 9F'), MIDI ('midi 90 3C').
 # Popeye's own sources: the board's files in src/ and the kit's lib/ they use
-pp_src="--src ../lib/arcade/arc*.c --src ../lib/ay8910/ay8910.c --src ../lib/scalen/scalen.c"
+# (the settings page's file made by the menu, as on the cart: DIPS_NO_CREATE)
+pp_src="--src ../lib/arcade/arc*.c --src ../lib/ay8910/ay8910.c --src ../lib/scalen/scalen.c --define DIPS_NO_CREATE"
+
+# a file's bytes on a card image, in hex, or "none" (card_bytes IMAGE /PATH)
+card_bytes() (
+    img=$1; path=$2
+    if [ $have_hdiutil = 1 ]; then
+        mnt=$out/mnt-bytes; mkdir -p "$mnt"
+        hdiutil attach -quiet -readonly -nobrowse -mountpoint "$mnt" "$img"
+        if [ -f "$mnt$path" ]; then od -An -tx1 -v "$mnt$path" | tr -d ' \n'; else printf none; fi
+        detach "$mnt"
+    else
+        f=$out/card-bytes.bin; : > "$f"
+        MTOOLS_SKIP_CHECK=1 mcopy -n -o -i "$img@@$(part_offset "$img")" "::$path" "$f" 2>/dev/null || true
+        if [ -s "$f" ]; then od -An -tx1 -v "$f" | tr -d ' \n'; else printf none; fi
+    fi
+)
+# the same piece of two pictures, each pixel as the nearest of the console's
+# colours: "same" or "different" (crop_same A.png B.png X Y W H)
+crop_same() {
+    python3 -I - "$kit/tools" "$@" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import png256
+a, b = (png256.read(p)[2] for p in sys.argv[2:4])
+x, y, w, h = map(int, sys.argv[4:8])
+same = all(png256.nearest(a[j][i]) == png256.nearest(b[j][i]) for j in range(y, y + h) for i in range(x, x + w))
+print("same" if same else "different")
+PY
+}
 if wanted popeye; then
     # no ROMs on the card: the screen that says which are missing, and the note
     tree=$out/popeye-empty-tree
@@ -297,6 +326,65 @@ if wanted popeye-need; then
     # shellcheck disable=SC2086
     PC_BACK_TO_BACK=1 PC_END=3000 PC_CARD=$out/popeye-need.cdr PC_NEED0=/MAME/roms/popeye.zip \
         run popeye-need "$kit/src" $pp_src 'note "POPEYE [0-9]+/s'
+  fi
+fi
+# With POPEYE_ZIP (or POPEYE_ROMS): the settings page (keypad 3, lib/dips).
+# The card has popeye.dip next to the set, 16 zero bytes, as the menu
+# (firmware 1.14) makes it. The page opens 1 s in, Lives goes from 3 to 4,
+# 3 closes it: the file gets the settings, the board starts again, and a
+# game shows 4 lives on Olive's sign. Then the page again in play, shut
+# with fire and nothing changed: the game carries on, 0 late. Then the
+# same card again with the page left shut: 4 lives from the file. A card
+# whose page is never opened keeps its 16 zeros and the game its 3 lives.
+# And a card with no file (an older menu): the page says the change isn't
+# saved, the game has 4 lives all the same, and no file is made.
+if wanted popeye-dips; then
+  dips_zip=${POPEYE_ZIP:-$POPEYE_ROMS}
+  if [ -z "$dips_zip" ]; then echo "popeye-dips"; echo "  (left out: POPEYE_ZIP isn't set)"
+  else
+    tree=$out/popeye-dips-tree
+    rm -rf "$tree"; mkdir -p "$tree/ARCADE" "$tree/PLUGINS/ARCADE"
+    cp "$dips_zip" "$tree/ARCADE/popeye.zip"
+    "$kit/tools/mkcard.sh" "$tree" "$out/card-popeye-nodip.cdr" fat32 mbr >/dev/null
+    head -c 16 /dev/zero > "$tree/ARCADE/popeye.dip"
+    "$kit/tools/mkcard.sh" "$tree" "$out/card-popeye-dips.cdr" fat32 mbr >/dev/null
+    cp "$out/card-popeye-dips.cdr" "$out/card-popeye-dips0.cdr"
+    page="1000:key=3 1100:key= 1500:snap=page 1600:joy=right 1700:joy= 2000:snap=changed 2200:key=3 2300:key="
+    play="6300:key=* 6500:key= 9300:key=1 9500:key= 22300:snap=lives"
+    # shellcheck disable=SC2086
+    PC_BACK_TO_BACK=1 PC_END=27000 PC_CARD=$out/card-popeye-dips.cdr PC_NEED0=/ARCADE/popeye.zip \
+        PC_SCRIPT="$page $play 23000:key=3 23100:key= 23500:snap=again 24000:joy=fire 24100:joy= 26500:snap=back" \
+        run popeye-dips "$kit/src" $pp_src 'note "POPEYE [0-9]+/s 0 late'
+    got=$(card_bytes "$out/card-popeye-dips.cdr" /ARCADE/popeye.dip)
+    case $got in 4449505301023c4f000000000000*) echo "  card: popeye.dip is the page's: $got (lives 4)" ;;
+    *) echo "  FAIL: popeye.dip is $got"; status=1 ;; esac
+    card_fsck popeye-dips "MS-DOS FAT32"
+    # shellcheck disable=SC2086
+    PC_BACK_TO_BACK=1 PC_END=21000 PC_CARD=$out/card-popeye-dips.cdr PC_NEED0=/ARCADE/popeye.zip \
+        PC_SCRIPT="4000:key=* 4200:key= 7000:key=1 7200:key= 20000:snap=lives" \
+        run popeye-dips-kept "$kit/src" $pp_src 'note "POPEYE [0-9]+/s 0 late'
+    # shellcheck disable=SC2086
+    PC_BACK_TO_BACK=1 PC_END=21000 PC_CARD=$out/card-popeye-dips0.cdr PC_NEED0=/ARCADE/popeye.zip \
+        PC_SCRIPT="4000:key=* 4200:key= 7000:key=1 7200:key= 20000:snap=lives" \
+        run popeye-dips-shut "$kit/src" $pp_src 'note "POPEYE [0-9]+/s 0 late'
+    got=$(card_bytes "$out/card-popeye-dips0.cdr" /ARCADE/popeye.dip)
+    [ "$got" = 00000000000000000000000000000000 ] && echo "  card: popeye.dip left as it was (16 zeros)" ||
+        { echo "  FAIL: popeye.dip of a page never opened is $got"; status=1; }
+    # shellcheck disable=SC2086
+    PC_BACK_TO_BACK=1 PC_END=23000 PC_CARD=$out/card-popeye-nodip.cdr PC_NEED0=/ARCADE/popeye.zip \
+        PC_SCRIPT="$page $play" run popeye-dips-nofile "$kit/src" $pp_src 'note "POPEYE: settings not saved"'
+    got=$(card_bytes "$out/card-popeye-nodip.cdr" /ARCADE/popeye.dip)
+    [ "$got" = none ] && echo "  card: no popeye.dip made" || { echo "  FAIL: popeye.dip made: $got"; status=1; }
+    # Olive's sign (the lives) after the start
+    p=$out/popeye-dips/lives.png k=$out/popeye-dips-kept/lives.png
+    n=$out/popeye-dips-nofile/lives.png d=$out/popeye-dips-shut/lives.png
+    if [ "$(crop_same "$p" "$k" 200 30 40 14)" = same ] && [ "$(crop_same "$p" "$n" 200 30 40 14)" = same ] &&
+       [ "$(crop_same "$p" "$d" 200 30 40 14)" = different ]; then
+        echo "  pictures: Olive's sign the same with the page's 4 lives, from the file and unsaved; another with 3"
+    else
+        echo "  FAIL: Olive's sign: kept $(crop_same "$p" "$k" 200 30 40 14), unsaved $(crop_same "$p" "$n" 200 30 40 14), 3 lives $(crop_same "$p" "$d" 200 30 40 14)"
+        status=1
+    fi
   fi
 fi
 # ---- the examples ----
