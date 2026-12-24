@@ -50,6 +50,6 @@ set_property(SOURCE ${PARROTCART_DIR}/lib/dips/dipscard.c APPEND PROPERTY COMPIL
 
 # The plugin (docs/plugin-rules.md): the ID is yours for good; the version
 # is the release's tag without its v.
-cvcart_plugin(popeye ID parrotcart.popeye NAME "Popeye" VERSION 0.1.7 BY "Parrot Cart"
+cvcart_plugin(popeye ID parrotcart.popeye NAME "Popeye" VERSION 0.1.8 BY "Parrot Cart"
               ICON src/icon.txt README README.md FILE POPEYE.CVP
               NEEDS /ARCADE/popeye.zip USES dips)
